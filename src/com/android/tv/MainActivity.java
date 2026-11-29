@@ -348,6 +348,11 @@ public class MainActivity extends Activity
      * say so.
      */
     private boolean mOpenMultiviewOnResume;
+    /**
+     * LiveTV: the multiview was opened over this activity, which must not play under it: the
+     * tiles need the decoders, and some TVs have no more than four.
+     */
+    private boolean mMultiviewOnTop;
     /** LiveTV: this activity started another one; going to the background is not leaving. */
     private boolean mOwnActivityLaunched;
     private boolean mUseKeycodeBlocklist;
@@ -898,12 +903,13 @@ public class MainActivity extends Activity
         mShowNewSourcesFragment = true;
         mOtherActivityLaunched = false;
         mOwnActivityLaunched = false;
+        mMultiviewOnTop = false;
         if (mOpenMultiviewOnResume) {
             mOpenMultiviewOnResume = false;
             // Not while the multiview has no channel: the TV shows the last one watched.
             if (MultiviewActivity.isOpenAtStart(this)
                     && MultiviewActivity.hasSavedChannels(this)) {
-                startActivity(MultiviewActivity.newIntent(this, true));
+                openMultiview();
             }
         }
         mAudioManagerHelper.requestAudioFocus();
@@ -1033,6 +1039,10 @@ public class MainActivity extends Activity
 
     private void resumeTvIfNeeded() {
         if (DEBUG) Log.d(TAG, "resumeTvIfNeeded()");
+        if (mMultiviewOnTop) {
+            // LiveTV: the multiview is opening over this activity; it tunes when shown again.
+            return;
+        }
         if (!mTvView.isPlaying()
                 || mInitChannelUri != null
                 || (mShouldTuneToTunerChannel && mChannelTuner.isCurrentChannelPassthrough())) {
@@ -1721,6 +1731,10 @@ public class MainActivity extends Activity
             }
             mAudioManagerHelper.abandonAudioFocus();
             mMediaSessionWrapper.setPlaybackState(false);
+        } else {
+            // LiveTV: the input warmed up in onCreate() plays the last channel without the TV
+            // being started; nothing else would stop it when the TV is not started (multiview).
+            mTvView.reset();
         }
         TvSingletons.getSingletons(this)
                 .getMainActivityWrapper()
@@ -2446,12 +2460,22 @@ public class MainActivity extends Activity
         }
     }
 
+    /**
+     * LiveTV: opens the multiview. The channel stops first: the TV would free its decoder only
+     * when this activity stops, after the tiles start theirs, which can exceed what the TV has.
+     */
+    private void openMultiview() {
+        stopTv("openMultiview()", false);
+        mMultiviewOnTop = true;
+        startActivity(MultiviewActivity.newIntent(this, true));
+    }
+
     @Override
     public void onBackPressed() {
         if (mReturnToMultiview) {
             // LiveTV: the channel came from the multiview in full screen: back goes there.
             mReturnToMultiview = false;
-            startActivity(MultiviewActivity.newIntent(this, true));
+            openMultiview();
             return;
         }
         // LiveTV: the user leaves the app; opened again, it may start in the multiview.

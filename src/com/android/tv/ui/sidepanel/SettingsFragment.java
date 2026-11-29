@@ -59,7 +59,7 @@ public class SettingsFragment extends SideFragment {
         boolean hasNewInput =
                 singletons.getSetupUtils().hasNewInput(activity.getTvInputManagerHelper());
         // LiveTV order: sources, customize channel list, match framerate, start in multiview,
-        // interactive apps, export the IPTV setup,
+        // multiview channels, interactive apps, export the IPTV setup,
         // licenses, feedback, version. Parental controls only show up for a system install.
         // Same list as the channel sources screen.
         int sourceCount = activity.getTvInputManagerHelper().getTvInputInfos(true, true).size();
@@ -136,6 +136,17 @@ public class SettingsFragment extends SideFragment {
                     protected void onSelected() {
                         super.onSelected();
                         MultiviewActivity.setOpenAtStart(getContext(), isChecked());
+                    }
+                });
+        // LiveTV: the most channels the multiview shows.
+        items.add(
+                new SubMenuItem(
+                        getString(R.string.livetv_multiview_max_channels),
+                        MultiviewChannelsFragment.getValueLabel(getContext()),
+                        getMainActivity().getOverlayManager().getSideFragmentManager()) {
+                    @Override
+                    protected SideFragment getFragment() {
+                        return new MultiviewChannelsFragment();
                     }
                 });
         if (PermissionUtils.hasModifyParentalControls(getMainActivity())) {

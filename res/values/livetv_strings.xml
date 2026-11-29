@@ -70,6 +70,14 @@
     <string name="livetv_multiview_open_at_start">Start in multiview</string>
     <!-- Settings: description of the switch that opens the multiview when the app starts. [CHAR LIMIT=80] -->
     <string name="livetv_multiview_open_at_start_description">Open the multiview when the app starts</string>
+    <!-- Settings: the most channels the multiview shows at once. [CHAR LIMIT=40] -->
+    <string name="livetv_multiview_max_channels">Multiview channels</string>
+    <!-- Settings: choice of as many multiview channels as the provider and the TV allow. [CHAR LIMIT=40] -->
+    <string name="livetv_multiview_max_channels_auto">Automatic</string>
+    <!-- Settings: description of the automatic choice; %1$d is that many channels. [CHAR LIMIT=120] -->
+    <string name="livetv_multiview_max_channels_auto_description">Up to %1$d: as many as your IPTV provider and this TV allow. Choose fewer if the multiview plays slowly.</string>
+    <!-- Settings: value of the setting when it is automatic; %1$d is that many channels. [CHAR LIMIT=40] -->
+    <string name="livetv_multiview_max_channels_auto_value">Automatic (%1$d)</string>
     <!-- Hint of the text field of the channel search. [CHAR LIMIT=40] -->
     <string name="livetv_search_hint">Channel name or number</string>
     <string name="livetv_search_empty_query">Say or type the name or the number of a channel.</string>

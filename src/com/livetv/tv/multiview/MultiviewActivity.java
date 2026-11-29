@@ -19,10 +19,14 @@ package com.livetv.tv.multiview;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
+import android.util.Log;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.SurfaceView;
@@ -36,6 +40,7 @@ import androidx.annotation.OptIn;
 import androidx.leanback.widget.VerticalGridView;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.TrackSelectionParameters;
@@ -43,6 +48,7 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.HttpDataSource;
+import androidx.media3.exoplayer.DecoderCounters;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.recyclerview.widget.RecyclerView;
@@ -59,6 +65,7 @@ import com.livetv.tv.iptv.IptvRecording;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * LiveTV: plays 2, 4 or 6 channels of the IPTV lists at once. OK on an empty tile opens the list
@@ -70,6 +77,7 @@ import java.util.List;
  */
 @OptIn(markerClass = UnstableApi.class)
 public final class MultiviewActivity extends Activity {
+    private static final String TAG = "Multiview";
     /**
      * Extra of the intent that opens a channel of the multiview in full screen: back in the TV
      * comes back to the multiview.
@@ -94,10 +102,20 @@ public final class MultiviewActivity extends Activity {
      * no more connections, and some keep them waiting instead of refusing them.
      */
     private static final long LOAD_TIMEOUT_MS = 20000;
+    /**
+     * How often a playing tile checks that its video still moves. A stream can freeze while the
+     * player stays ready (e.g. its timestamps jump), and it would never recover by itself.
+     */
+    private static final long FREEZE_CHECK_MS = 5000;
+    /** The checks in a row without a new frame after which a tile connects again. */
+    private static final int FREEZE_CHECKS = 3;
     /** How long the digits typed in the list of channels wait for the next one. */
     private static final long TYPED_NUMBER_TIMEOUT_MS = 2000;
     private static final int MAX_TYPED_DIGITS = 6;
     private static final String KEY_OPEN_AT_START = "open_at_start";
+    private static final String KEY_MAX_CHANNELS = "max_channels";
+    /** {@link #getMaxChannels}: as many channels as the provider and the TV allow. */
+    public static final int MAX_CHANNELS_AUTO = 0;
 
     private static final int OPTION_CHANGE = 0;
     private static final int OPTION_FULL_SCREEN = 1;
@@ -121,6 +139,11 @@ public final class MultiviewActivity extends Activity {
         boolean overLimit;
         final Runnable retry = this::startPlayer;
         final Runnable stalled = this::onStalled;
+        final Runnable frozen = this::checkFrozen;
+        /** The video frames shown at the last check; -1 before the first one. */
+        int lastRenderedFrames = -1;
+        /** The checks in a row that saw no new frame. */
+        int frozenChecks;
 
         Tile(int index, View view) {
             this.index = index;
@@ -266,11 +289,42 @@ public final class MultiviewActivity extends Activity {
             player.setMediaItem(IptvChannels.buildMediaItem(streamUrl));
             player.prepare();
             player.setPlayWhenReady(true);
+            lastRenderedFrames = -1;
+            frozenChecks = 0;
+            mHandler.postDelayed(frozen, FREEZE_CHECK_MS);
+        }
+
+        /** Connects again if the video showed no new frame since the last check. */
+        private void checkFrozen() {
+            if (player == null) {
+                return;
+            }
+            DecoderCounters counters = player.getVideoDecoderCounters();
+            // Only a ready player with video: a radio channel has no frame to show.
+            if (player.getPlaybackState() == Player.STATE_READY
+                    && player.getVideoFormat() != null
+                    && counters != null) {
+                counters.ensureUpdated();
+                int rendered = counters.renderedOutputBufferCount;
+                if (rendered != lastRenderedFrames) {
+                    lastRenderedFrames = rendered;
+                    frozenChecks = 0;
+                } else if (++frozenChecks >= FREEZE_CHECKS) {
+                    // A slow TV may show no frame for a moment: only a long freeze reconnects.
+                    startPlayer();
+                    return;
+                }
+            } else {
+                lastRenderedFrames = -1;
+                frozenChecks = 0;
+            }
+            mHandler.postDelayed(frozen, FREEZE_CHECK_MS);
         }
 
         void releasePlayer() {
             mHandler.removeCallbacks(retry);
             mHandler.removeCallbacks(stalled);
+            mHandler.removeCallbacks(frozen);
             if (player != null) {
                 player.removeListener(this);
                 player.release();
@@ -569,7 +623,7 @@ public final class MultiviewActivity extends Activity {
     }
 
     private void loadState() {
-        mLayout = getLayout(getChannelLimit(this));
+        mLayout = getLayout(this);
         long[] ids = getSavedChannelIds(this);
         for (int i = 0; i < MAX_TILES; i++) {
             mTiles[i].channelId = ids[i];
@@ -610,11 +664,87 @@ public final class MultiviewActivity extends Activity {
     }
 
     /**
-     * The layout for a connection limit: that many channels, at least 2 and at most {@link
-     * #MAX_TILES}. The user fills as many of its places as wanted.
+     * The layout for a connection limit: that many channels, but no more than the TV can decode at
+     * once, at least 2 and at most {@link #MAX_TILES}. The user fills as many of its places as
+     * wanted.
      */
     static int getLayout(int limit) {
-        return Math.max(2, Math.min(limit, MAX_TILES));
+        return Math.max(2, Math.min(Math.min(limit, getDecoderLimit()), MAX_TILES));
+    }
+
+    /** The channels the multiview shows: the automatic layout, or fewer if the user chose so. */
+    static int getLayout(Context context) {
+        int automatic = getAutomaticLayout(context);
+        int chosen = getMaxChannels(context);
+        return chosen == MAX_CHANNELS_AUTO ? automatic : Math.max(2, Math.min(chosen, automatic));
+    }
+
+    /** The most channels the provider and the TV allow at once, from 2 to {@link #MAX_TILES}. */
+    public static int getAutomaticLayout(Context context) {
+        return getLayout(getChannelLimit(context));
+    }
+
+    /**
+     * The most channels the user wants in the multiview, or {@link #MAX_CHANNELS_AUTO} for as many
+     * as the provider and the TV allow. Some TVs play fewer channels smoothly than they can
+     * decode, e.g. when the channels are interlaced.
+     */
+    public static int getMaxChannels(Context context) {
+        int max =
+                context.getSharedPreferences(PREFS, MODE_PRIVATE)
+                        .getInt(KEY_MAX_CHANNELS, MAX_CHANNELS_AUTO);
+        return max >= 2 && max <= MAX_TILES ? max : MAX_CHANNELS_AUTO;
+    }
+
+    public static void setMaxChannels(Context context, int max) {
+        context.getSharedPreferences(PREFS, MODE_PRIVATE)
+                .edit()
+                .putInt(KEY_MAX_CHANNELS, max)
+                .apply();
+    }
+
+    /** The decoder limit, read once: -1 until then. */
+    private static int sDecoderLimit = -1;
+
+    /**
+     * The most videos the TV can decode at once: what its hardware H.264 decoder (the codec of
+     * most IPTV channels) says it allows, or {@link #MAX_TILES} if it does not tell. Past it, the
+     * tiles would fail, and some TVs even restart.
+     */
+    static synchronized int getDecoderLimit() {
+        if (sDecoderLimit >= 0) {
+            return sDecoderLimit;
+        }
+        int limit = 0;
+        try {
+            for (MediaCodecInfo info :
+                    new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+                if (info.isEncoder() || !isHardwareCodec(info)) {
+                    continue;
+                }
+                for (String type : info.getSupportedTypes()) {
+                    if (MimeTypes.VIDEO_H264.equalsIgnoreCase(type)) {
+                        limit = Math.max(limit,
+                                info.getCapabilitiesForType(type).getMaxSupportedInstances());
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            // Some TVs fail to list their codecs: no limit from the decoders then.
+            Log.w(TAG, "Cannot read the decoders", e);
+        }
+        sDecoderLimit = limit > 0 ? limit : MAX_TILES;
+        Log.i(TAG, "Decoder limit: " + sDecoderLimit);
+        return sDecoderLimit;
+    }
+
+    private static boolean isHardwareCodec(MediaCodecInfo info) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return info.isHardwareAccelerated() && !info.isAlias();
+        }
+        // Before Android 10, the software codecs of Android are named so.
+        String name = info.getName().toLowerCase(Locale.ROOT);
+        return !name.startsWith("omx.google.") && !name.startsWith("c2.android.");
     }
 
     /**
@@ -674,7 +804,7 @@ public final class MultiviewActivity extends Activity {
      */
     public static boolean hasSavedChannels(Context context) {
         long[] ids = getSavedChannelIds(context);
-        int layout = getLayout(getChannelLimit(context));
+        int layout = getLayout(context);
         for (int i = 0; i < layout; i++) {
             if (ids[i] != C.INDEX_UNSET) {
                 return true;

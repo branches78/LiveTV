@@ -40,6 +40,10 @@
     </plurals>
     <string name="livetv_multiview_open_at_start">Iniciar en multivista</string>
     <string name="livetv_multiview_open_at_start_description">Al abrir la app se muestra la multivista</string>
+    <string name="livetv_multiview_max_channels">Canales en la multivista</string>
+    <string name="livetv_multiview_max_channels_auto">Automático</string>
+    <string name="livetv_multiview_max_channels_auto_description">Hasta %1$d: los que permiten tu proveedor de IPTV y este televisor. Elige menos si la multivista se ve lenta.</string>
+    <string name="livetv_multiview_max_channels_auto_value">Automático (%1$d)</string>
     <string name="livetv_search_hint">Nombre o número del canal</string>
     <string name="livetv_search_empty_query">Di o escribe el nombre o el número de un canal.</string>
     <string name="livetv_search_no_results">No se encontraron canales.</string>

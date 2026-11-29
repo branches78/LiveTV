@@ -6,6 +6,7 @@
     android:background="#F20B0B0B"
     android:clickable="true"
     android:clipChildren="false"
+    android:clipToPadding="false"
     android:orientation="vertical"
     android:paddingStart="96dp"
     android:paddingTop="48dp"

@@ -222,6 +222,22 @@
     <string name="livetv_vod_continue">Continue watching</string>
     <!-- Description of the play controls button that starts the title again. [CHAR LIMIT=40] -->
     <string name="livetv_vod_restart">Start over</string>
+    <!-- Hint of the text field of the search of the movies. [CHAR LIMIT=40] -->
+    <string name="livetv_vod_search_hint_movies">Movie name</string>
+    <!-- Hint of the text field of the search of the series. [CHAR LIMIT=40] -->
+    <string name="livetv_vod_search_hint_series">Series name</string>
+    <string name="livetv_vod_search_empty_query_movies">Say or type the name of a movie.</string>
+    <string name="livetv_vod_search_empty_query_series">Say or type the name of a series.</string>
+    <string name="livetv_vod_search_listening_movies">Speak now: say the name of a movie…</string>
+    <string name="livetv_vod_search_listening_series">Speak now: say the name of a series…</string>
+    <string name="livetv_vod_search_voice_unavailable_movies">Voice search isn\'t working right now. Type the name of a movie.</string>
+    <string name="livetv_vod_search_voice_unavailable_series">Voice search isn\'t working right now. Type the name of a series.</string>
+    <string name="livetv_vod_search_no_results">No titles found.</string>
+    <!-- Number of movies or series found by the search. [CHAR LIMIT=40] -->
+    <plurals name="livetv_vod_search_results">
+        <item quantity="one">%d title</item>
+        <item quantity="other">%d titles</item>
+    </plurals>
 
     <!-- Backup of the IPTV setup. -->
     <!-- Settings item that opens the screen that saves the backup. [CHAR LIMIT=40] -->

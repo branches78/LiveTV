@@ -23,13 +23,11 @@ import android.animation.AnimatorSet;
 import android.animation.ObjectAnimator;
 import android.animation.PropertyValuesHolder;
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.content.res.Resources;
 import android.graphics.Point;
 import android.os.Handler;
 import android.os.Message;
 import android.os.SystemClock;
-import android.preference.PreferenceManager;
 import android.support.annotation.NonNull;
 import android.support.annotation.Nullable;
 import androidx.recyclerview.widget.RecyclerView;
@@ -81,10 +79,6 @@ public class ProgramGuide
     private static final String TAG = "ProgramGuide";
     private static final boolean DEBUG = false;
 
-    // Whether we should show the guide partially. The first time the user enters the program guide,
-    // we show the grid partially together with the genre side panel on the left. Next time
-    // the program guide is entered, we recover the previous state (partial or full).
-    private static final String KEY_SHOW_GUIDE_PARTIAL = "show_guide_partial";
     private static final long TIME_INDICATOR_UPDATE_FREQUENCY = TimeUnit.SECONDS.toMillis(1);
     private static final long HOUR_IN_MILLIS = TimeUnit.HOURS.toMillis(1);
     private static final long HALF_HOUR_IN_MILLIS = HOUR_IN_MILLIS / 2;
@@ -146,9 +140,9 @@ public class ProgramGuide
     private final Animator mProgramTableFadeOutAnimator;
     private final Animator mProgramTableFadeInAnimator;
 
-    // When the program guide is popped up, we keep the previous state of the guide.
+    // LiveTV: whether the genre side panel is open. The guide always opens with it closed, unless
+    // accessibility needs it open.
     private boolean mShowGuidePartial;
-    private final SharedPreferences mSharedPreference;
     private View mSelectedRow;
 
     // LiveTV: the channel number typed with the remote, until it times out or the guide hides.
@@ -469,12 +463,9 @@ public class ProgramGuide
                 AnimatorInflater.loadAnimator(mActivity, R.animator.program_guide_table_fade_in);
         mProgramTableFadeInAnimator.setTarget(mTable);
         // LiveTV: no hardware layer, so the rows are drawn as they are while fading in.
-        mSharedPreference = PreferenceManager.getDefaultSharedPreferences(mActivity);
         mAccessibilityManager =
                 (AccessibilityManager) mActivity.getSystemService(Context.ACCESSIBILITY_SERVICE);
-        mShowGuidePartial =
-                mAccessibilityManager.isEnabled()
-                        || mSharedPreference.getBoolean(KEY_SHOW_GUIDE_PARTIAL, true);
+        mShowGuidePartial = mAccessibilityManager.isEnabled();
         mAutoHideScheduler = new AutoHideScheduler(activity, this::hide);
     }
 
@@ -535,7 +526,10 @@ public class ProgramGuide
 
         mContainer.setVisibility(View.VISIBLE);
         mActive = true;
+        // LiveTV: the side panel is closed whenever the guide opens, however it was left.
+        mShowGuidePartial = mAccessibilityManager.isEnabled();
         if (!mShowGuidePartial) {
+            mSidePanelGridView.setAlpha(0f);
             mTable.requestFocus();
         }
         positionCurrentTimeIndicator();
@@ -857,7 +851,6 @@ public class ProgramGuide
             return;
         }
         mShowGuidePartial = false;
-        mSharedPreference.edit().putBoolean(KEY_SHOW_GUIDE_PARTIAL, mShowGuidePartial).apply();
         mPartialToFullAnimator.start();
     }
 
@@ -866,7 +859,6 @@ public class ProgramGuide
             return;
         }
         mShowGuidePartial = true;
-        mSharedPreference.edit().putBoolean(KEY_SHOW_GUIDE_PARTIAL, mShowGuidePartial).apply();
         mFullToPartialAnimator.start();
     }
 

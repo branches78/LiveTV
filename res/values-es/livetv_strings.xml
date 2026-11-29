@@ -217,6 +217,20 @@
     <string name="livetv_vod_play_error">No se puede reproducir este título</string>
     <string name="livetv_vod_continue">Continuar viendo</string>
     <string name="livetv_vod_restart">Empezar desde el principio</string>
+    <string name="livetv_vod_search_hint_movies">Nombre de la película</string>
+    <string name="livetv_vod_search_hint_series">Nombre de la serie</string>
+    <string name="livetv_vod_search_empty_query_movies">Di o escribe el nombre de una película.</string>
+    <string name="livetv_vod_search_empty_query_series">Di o escribe el nombre de una serie.</string>
+    <string name="livetv_vod_search_listening_movies">Habla ahora: di el nombre de una película…</string>
+    <string name="livetv_vod_search_listening_series">Habla ahora: di el nombre de una serie…</string>
+    <string name="livetv_vod_search_voice_unavailable_movies">La búsqueda por voz no funciona ahora. Escribe el nombre de una película.</string>
+    <string name="livetv_vod_search_voice_unavailable_series">La búsqueda por voz no funciona ahora. Escribe el nombre de una serie.</string>
+    <string name="livetv_vod_search_no_results">No se encontraron títulos.</string>
+    <plurals name="livetv_vod_search_results">
+        <item quantity="one">%d título</item>
+        <item quantity="many">%d títulos</item>
+        <item quantity="other">%d títulos</item>
+    </plurals>
 
     <string name="livetv_backup_settings_title">Exportar configuración IPTV</string>
     <string name="livetv_backup_settings_description">Listas, canales y favoritos a un archivo</string>

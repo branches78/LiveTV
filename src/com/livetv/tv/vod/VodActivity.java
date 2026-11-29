@@ -16,12 +16,14 @@
 
 package com.livetv.tv.vod;
 
+import android.Manifest;
 import android.animation.Animator;
 import android.animation.AnimatorInflater;
 import android.animation.AnimatorSet;
 import android.animation.ObjectAnimator;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
@@ -30,12 +32,17 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.support.annotation.Nullable;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.AnimationUtils;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -45,6 +52,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.android.tv.R;
 import com.android.tv.util.images.ImageLoader;
+import com.livetv.tv.search.VoiceSearch;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -57,7 +65,9 @@ import java.util.Map;
  * side panel and its episodes in the grid.
  *
  * <p>As in the guide, the side panel shows only its edge while the grid has the focus: LEFT from
- * the first column opens it, RIGHT (or BACK) closes it.
+ * the first column opens it, RIGHT (or BACK) closes it. The screen opens with it closed. Its
+ * first item, "Search", opens a search like the channel search of the guide: by voice or typing,
+ * with posters as results.
  */
 public class VodActivity extends Activity {
     /** {@link VodLibrary#KIND_MOVIES} or {@link VodLibrary#KIND_SERIES}. */
@@ -65,6 +75,13 @@ public class VodActivity extends Activity {
 
     /** How long the focus stays on a category before its titles are shown. */
     private static final long SIDE_ITEM_SETTLE_MS = 250;
+    /** Items of the side panel before the categories: "Search". The seasons have none. */
+    private static final int SEARCH_ITEMS = 1;
+    private static final int SEARCH_MAX_RESULTS = 200;
+    /** Waits for the next letter before searching, so typing stays smooth. */
+    private static final int SEARCH_DELAY_MS = 150;
+    private static final int SHOW_KEYBOARD_DELAY_MS = 200;
+    private static final int PERMISSIONS_REQUEST_RECORD_AUDIO = 1;
 
     private int mKind;
     private View mSidePanel;
@@ -75,7 +92,7 @@ public class VodActivity extends Activity {
     private View mProgressView;
     private TextView mMessageView;
     private final SideAdapter mSideAdapter = new SideAdapter();
-    private final TitleAdapter mTitleAdapter = new TitleAdapter();
+    private final TitleAdapter mTitleAdapter = new TitleAdapter(this::onTitleClicked);
 
     private boolean mSidePanelOpen;
     @Nullable private Animator mSidePanelAnimator;
@@ -120,6 +137,23 @@ public class VodActivity extends Activity {
     /** Where each title was left, to show it on its card. */
     private Map<String, VodProgress.Entry> mProgress = Collections.emptyMap();
 
+    private View mSearchView;
+    private EditText mQueryView;
+    private View mVoiceView;
+    private TextView mSearchStatusView;
+    private VerticalGridView mSearchResultsView;
+    private final TitleAdapter mSearchAdapter = new TitleAdapter(this::onSearchResultClicked);
+    private VoiceSearch mVoiceSearch;
+    private int mSearchColumns = 1;
+    private boolean mSearchOpen;
+    /** The titles of the catalog with their names prepared for the search; null until ready. */
+    @Nullable private List<SearchableTitle> mSearchTitles;
+    @Nullable private VodLibrary.Catalog mSearchTitlesCatalog;
+    /** The series shown was opened from the search: BACK goes back to the search. */
+    private boolean mSeriesFromSearch;
+    private int mSearchResultPosition;
+    private final Runnable mSearchRunnable = () -> search(mQueryView.getText().toString());
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -158,8 +192,7 @@ public class VodActivity extends Activity {
         mContentFadeIn.setTarget(mContentView);
 
         // Closed, the side panel cannot take the focus, so it only opens with LEFT; it closes when
-        // the grid gets the focus back. Like the guide, it opens once the titles are read
-        // (openSidePanel in loadCatalog).
+        // the grid gets the focus back. Like the guide, the screen opens with it closed.
         setSidePanelFocusable(false);
         getWindow()
                 .getDecorView()
@@ -171,7 +204,23 @@ public class VodActivity extends Activity {
                             }
                         });
 
+        setUpSearch();
         loadCatalog();
+    }
+
+    @Override
+    protected void onPause() {
+        if (mSearchOpen) {
+            mQueryView.removeCallbacks(mSearchRunnable);
+            hideKeyboard();
+            boolean listening = mVoiceSearch.isListening();
+            mVoiceSearch.release();
+            if (listening) {
+                // The status of what the text field shows, no longer "Speak now".
+                search(mQueryView.getText().toString());
+            }
+        }
+        super.onPause();
     }
 
     @Override
@@ -186,6 +235,7 @@ public class VodActivity extends Activity {
         super.onResume();
         // Back from the player: the titles left before their end may have changed.
         mProgress = VodProgress.getEntryMap(this);
+        mSearchAdapter.notifyDataSetChanged();
         if (mCatalog == null) {
             return;
         }
@@ -235,8 +285,8 @@ public class VodActivity extends Activity {
                     mCatalog = catalog;
                     buildCategories();
                     showCatalog(0, 0);
-                    // Like the guide: it opens with the side panel open on the first category.
-                    openSidePanel();
+                    // Like the guide: it opens with the side panel closed, on the titles.
+                    focusGridOrSidePanel();
                 });
     }
 
@@ -290,12 +340,15 @@ public class VodActivity extends Activity {
         mEpisodes = null;
         List<String> names = new ArrayList<>();
         List<Integer> icons = new ArrayList<>();
+        // Like the guide: "Search" comes first, above the categories.
+        names.add(getString(R.string.livetv_search));
+        icons.add(R.drawable.ic_livetv_search);
         for (VodLibrary.Category category : mCategories) {
             names.add(category.name);
             icons.add(getCategoryIcon(category));
         }
         mSideAdapter.setItems(names, icons);
-        mCategoryView.setSelectedPosition(categoryPosition);
+        mCategoryView.setSelectedPosition(categoryPosition + SEARCH_ITEMS);
         showCategory(categoryPosition);
         if (gridPosition < mTitleAdapter.getItemCount()) {
             mGridView.setSelectedPosition(gridPosition);
@@ -410,8 +463,12 @@ public class VodActivity extends Activity {
     }
 
     private void openSidePanel() {
+        openSidePanel(mSeries != null ? mSeasonPosition : mCategoryPosition + SEARCH_ITEMS);
+    }
+
+    /** Opens the side panel with the focus on its item at {@code position}. */
+    private void openSidePanel(int position) {
         setSidePanelOpen(true);
-        int position = mSeries != null ? mSeasonPosition : mCategoryPosition;
         mCategoryView.setSelectedPosition(position);
         RecyclerView.ViewHolder holder = mCategoryView.findViewHolderForAdapterPosition(position);
         if (holder != null) {
@@ -427,6 +484,11 @@ public class VodActivity extends Activity {
             openSeries(title, position);
             return;
         }
+        play(title, position);
+    }
+
+    /** Plays a movie, or the episode at {@code position} of the season shown. */
+    private void play(VodLibrary.Title title, int position) {
         ArrayList<String> names = new ArrayList<>();
         ArrayList<String> urls = new ArrayList<>();
         ArrayList<String> keys = new ArrayList<>();
@@ -517,6 +579,13 @@ public class VodActivity extends Activity {
     }
 
     private void onSideItemFocused(int position) {
+        if (mSeries == null) {
+            // Like the guide, "Search" opens the search when clicked, not when focused.
+            if (position < SEARCH_ITEMS) {
+                return;
+            }
+            position -= SEARCH_ITEMS;
+        }
         if (mSeries != null ? mEpisodes != null : mCatalog != null) {
             requestSideItemChange(position);
         }
@@ -564,15 +633,363 @@ public class VodActivity extends Activity {
     public void onBackPressed() {
         // Like the guide, BACK closes the screen; from the episodes of a series, it goes back to
         // the series first.
+        if (mSearchOpen) {
+            // Back to the "Search" item of the side panel.
+            closeSearch();
+            openSidePanel(0);
+            return;
+        }
         if (mSeries != null && mCatalog != null) {
-            // Back to the series of the category.
+            // Back to the series of the category, or to the search it was found with.
             mEpisodesRequest++;
             mProgressView.setVisibility(View.GONE);
             showCatalog(mCategoryPosition, mSeriesGridPosition);
-            focusGridOrSidePanel();
+            if (mSeriesFromSearch) {
+                mSeriesFromSearch = false;
+                showSearch();
+                mSearchResultsView.setSelectedPosition(mSearchResultPosition);
+                mSearchResultsView.requestFocus();
+            } else {
+                focusGridOrSidePanel();
+            }
             return;
         }
         super.onBackPressed();
+    }
+
+    /** The search screen: the layout of the channel search, with posters as results. */
+    private void setUpSearch() {
+        boolean series = mKind == VodLibrary.KIND_SERIES;
+        mSearchView = findViewById(R.id.livetv_vod_search);
+        // Over the side panel, which has this elevation; <include> cannot set it.
+        mSearchView.setElevation(
+                getResources().getDimension(R.dimen.program_guide_side_panel_elevation));
+        mQueryView = mSearchView.findViewById(R.id.livetv_search_query);
+        mVoiceView = mSearchView.findViewById(R.id.livetv_search_voice);
+        mSearchStatusView = mSearchView.findViewById(R.id.livetv_search_status);
+        mSearchResultsView = mSearchView.findViewById(R.id.livetv_search_results);
+        mQueryView.setHint(
+                series
+                        ? R.string.livetv_vod_search_hint_series
+                        : R.string.livetv_vod_search_hint_movies);
+        mVoiceSearch =
+                new VoiceSearch(
+                        this,
+                        mVoiceView,
+                        mSearchView.findViewById(R.id.livetv_search_voice_pulse),
+                        mQueryView,
+                        new VoiceSearch.Listener() {
+                            @Override
+                            public void onVoiceResult(String text) {
+                                // The titles that match. The focus stays on the
+                                // microphone: OK searches again, DOWN goes to the results.
+                                showQuery(text);
+                                mSearchResultsView.setSelectedPosition(0);
+                                mVoiceView.requestFocus();
+                            }
+
+                            @Override
+                            public void onVoiceError(boolean notUnderstood) {
+                                mSearchStatusView.setText(
+                                        notUnderstood
+                                                ? R.string.livetv_search_voice_not_understood
+                                                : series
+                                                        ? R.string
+                                                                .livetv_vod_search_voice_unavailable_series
+                                                        : R.string
+                                                                .livetv_vod_search_voice_unavailable_movies);
+                            }
+
+                            @Override
+                            public void onListeningChanged(boolean listening) {
+                                // No channel plays behind the movies and series.
+                            }
+                        });
+        // Going to the text field to type stops listening, so a late voice result cannot replace
+        // what is typed.
+        mQueryView.setOnFocusChangeListener(
+                (v, hasFocus) -> {
+                    if (hasFocus && mVoiceSearch.isListening()) {
+                        stopVoiceSearch();
+                    }
+                });
+        mVoiceView.setOnClickListener(
+                v -> {
+                    if (mVoiceSearch.isListening()) {
+                        stopVoiceSearch();
+                    } else {
+                        startVoiceSearch();
+                    }
+                });
+        mQueryView.addTextChangedListener(
+                new TextWatcher() {
+                    @Override
+                    public void beforeTextChanged(
+                            CharSequence s, int start, int count, int after) {}
+
+                    @Override
+                    public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+                    @Override
+                    public void afterTextChanged(Editable s) {
+                        mQueryView.removeCallbacks(mSearchRunnable);
+                        mQueryView.postDelayed(mSearchRunnable, SEARCH_DELAY_MS);
+                    }
+                });
+        // The keyboard's search key goes to the results.
+        mQueryView.setOnEditorActionListener(
+                (v, actionId, event) -> {
+                    if (actionId == EditorInfo.IME_ACTION_SEARCH
+                            || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
+                        hideKeyboard();
+                        if (mSearchAdapter.getItemCount() > 0) {
+                            mSearchResultsView.requestFocus();
+                        }
+                        return true;
+                    }
+                    return false;
+                });
+
+        // Posters, as many columns as fit between the margins of the search screen.
+        int spacing = getResources().getDimensionPixelSize(R.dimen.livetv_vod_grid_spacing);
+        int width =
+                getResources().getDisplayMetrics().widthPixels
+                        - mSearchView.getPaddingStart()
+                        - mSearchView.getPaddingEnd();
+        int cardWidth = getResources().getDimensionPixelSize(R.dimen.livetv_vod_poster_width);
+        mSearchColumns = Math.max(1, (width + spacing) / (cardWidth + spacing));
+        mSearchResultsView.setNumColumns(mSearchColumns);
+        mSearchResultsView.setHorizontalSpacing(spacing);
+        mSearchResultsView.setVerticalSpacing(spacing);
+        // Room for the focused card, which grows.
+        mSearchResultsView.setClipChildren(false);
+        mSearchResultsView.setPaddingRelative(
+                0, spacing, 0, mSearchResultsView.getPaddingBottom());
+        mSearchResultsView.setAdapter(mSearchAdapter);
+        // Up from the first row goes back to the text field to keep typing: the grid keeps the
+        // focus at its edges otherwise.
+        mSearchResultsView.setOnKeyInterceptListener(
+                event -> {
+                    if (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_UP
+                            && mSearchResultsView.getSelectedPosition() < mSearchColumns) {
+                        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                            mQueryView.requestFocus();
+                        }
+                        return true;
+                    }
+                    return false;
+                });
+    }
+
+    /** Opens a new search: listening, or with the keyboard when the microphone cannot be used. */
+    private void openSearch() {
+        if (mCatalog == null) {
+            return;
+        }
+        prepareSearchTitles();
+        mQueryView.setText("");
+        mQueryView.removeCallbacks(mSearchRunnable);
+        search("");
+        showSearch();
+        boolean voiceAvailable = VoiceSearch.isAvailable(this);
+        if (voiceAvailable && !VoiceSearch.isRefused(this)) {
+            mVoiceView.setVisibility(View.VISIBLE);
+            mVoiceView.requestFocus();
+            startVoiceSearch();
+        } else {
+            mVoiceView.setVisibility(voiceAvailable ? View.VISIBLE : View.GONE);
+            mQueryView.requestFocus();
+            mQueryView.postDelayed(this::showKeyboard, SHOW_KEYBOARD_DELAY_MS);
+        }
+    }
+
+    /** Shows the search over the titles, which cannot take the focus meanwhile. */
+    private void showSearch() {
+        mSearchOpen = true;
+        mSearchView.setVisibility(View.VISIBLE);
+        setSidePanelOpen(false);
+        ((ViewGroup) mContentView).setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+    }
+
+    /** Hides the search; {@link #showSearch} shows it again as it was. */
+    private void hideSearch() {
+        mSearchOpen = false;
+        mQueryView.removeCallbacks(mSearchRunnable);
+        hideKeyboard();
+        mVoiceSearch.release();
+        ((ViewGroup) mContentView).setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        mSearchView.setVisibility(View.GONE);
+    }
+
+    private void closeSearch() {
+        hideSearch();
+        mSearchAdapter.setTitles(new ArrayList<>(), false);
+    }
+
+    private void onSearchResultClicked(int position) {
+        VodLibrary.Title title = mSearchAdapter.mTitles.get(position);
+        if (!title.isSeries()) {
+            play(title, 0);
+            return;
+        }
+        // The search waits behind the episodes: BACK goes back to it.
+        hideSearch();
+        mSeriesFromSearch = true;
+        mSearchResultPosition = position;
+        openSeries(title, mGridView.getSelectedPosition());
+    }
+
+    /** Prepares the names of the titles for the search, once per catalog, in the background. */
+    private void prepareSearchTitles() {
+        VodLibrary.Catalog catalog = mCatalog;
+        if (catalog == null || mSearchTitlesCatalog == catalog) {
+            return;
+        }
+        mSearchTitlesCatalog = catalog;
+        mSearchTitles = null;
+        new Thread(
+                        () -> {
+                            List<SearchableTitle> titles = new ArrayList<>(catalog.titles.size());
+                            for (VodLibrary.Title title : catalog.titles) {
+                                titles.add(
+                                        new SearchableTitle(
+                                                title, VodLibrary.normalize(title.name)));
+                            }
+                            runOnUiThread(
+                                    () -> {
+                                        if (isDestroyed() || mSearchTitlesCatalog != catalog) {
+                                            return;
+                                        }
+                                        mSearchTitles = titles;
+                                        if (mSearchOpen) {
+                                            search(mQueryView.getText().toString());
+                                        }
+                                    });
+                        },
+                        "LiveTvVodSearch")
+                .start();
+    }
+
+    /** Shows {@code query} in the text field and its results right away. */
+    private void showQuery(String query) {
+        mQueryView.setText(query);
+        mQueryView.setSelection(query.length());
+        mQueryView.removeCallbacks(mSearchRunnable);
+        search(query);
+    }
+
+    /** The titles whose names contain {@code query}: those starting with it first. */
+    private void search(String query) {
+        String normalizedQuery = VodLibrary.normalize(query);
+        List<VodLibrary.Title> results = new ArrayList<>();
+        if (!normalizedQuery.isEmpty() && mSearchTitles != null) {
+            List<VodLibrary.Title> otherMatches = new ArrayList<>();
+            for (SearchableTitle searchable : mSearchTitles) {
+                int index = searchable.name.indexOf(normalizedQuery);
+                if (index == 0) {
+                    results.add(searchable.title);
+                } else if (index > 0) {
+                    otherMatches.add(searchable.title);
+                }
+            }
+            results.addAll(otherMatches);
+            if (results.size() > SEARCH_MAX_RESULTS) {
+                results = new ArrayList<>(results.subList(0, SEARCH_MAX_RESULTS));
+            }
+        }
+        mSearchAdapter.setTitles(results, false);
+        boolean series = mKind == VodLibrary.KIND_SERIES;
+        if (mVoiceSearch.isListening()) {
+            mSearchStatusView.setText(
+                    series
+                            ? R.string.livetv_vod_search_listening_series
+                            : R.string.livetv_vod_search_listening_movies);
+        } else if (normalizedQuery.isEmpty()) {
+            mSearchStatusView.setText(
+                    series
+                            ? R.string.livetv_vod_search_empty_query_series
+                            : R.string.livetv_vod_search_empty_query_movies);
+        } else if (mSearchTitles == null) {
+            // The names are still being prepared: the results follow.
+            mSearchStatusView.setText(null);
+        } else if (results.isEmpty()) {
+            mSearchStatusView.setText(R.string.livetv_vod_search_no_results);
+        } else {
+            mSearchStatusView.setText(
+                    getResources()
+                            .getQuantityString(
+                                    R.plurals.livetv_vod_search_results,
+                                    results.size(),
+                                    results.size()));
+        }
+    }
+
+    private void startVoiceSearch() {
+        if (!VoiceSearch.hasPermission(this)) {
+            requestPermissions(
+                    new String[] {Manifest.permission.RECORD_AUDIO},
+                    PERMISSIONS_REQUEST_RECORD_AUDIO);
+            return;
+        }
+        hideKeyboard();
+        mVoiceSearch.start();
+        // The status of "Speak now".
+        search(mQueryView.getText().toString());
+    }
+
+    private void stopVoiceSearch() {
+        mVoiceSearch.stop();
+        // The status of what the text field shows.
+        search(mQueryView.getText().toString());
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+            int requestCode, String[] permissions, int[] grantResults) {
+        if (requestCode != PERMISSIONS_REQUEST_RECORD_AUDIO) {
+            super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+            return;
+        }
+        boolean granted =
+                grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        VoiceSearch.setRefused(this, !granted);
+        // Once the screen is back from the permission dialog: listening, or with the keyboard.
+        mSearchView.post(
+                () -> {
+                    if (!mSearchOpen || isDestroyed()) {
+                        return;
+                    }
+                    if (granted) {
+                        mVoiceView.requestFocus();
+                        startVoiceSearch();
+                    } else {
+                        mQueryView.requestFocus();
+                        mQueryView.postDelayed(this::showKeyboard, SHOW_KEYBOARD_DELAY_MS);
+                    }
+                });
+    }
+
+    private void showKeyboard() {
+        if (mSearchOpen && mQueryView.hasFocus()) {
+            getSystemService(InputMethodManager.class)
+                    .showSoftInput(mQueryView, InputMethodManager.SHOW_IMPLICIT);
+        }
+    }
+
+    private void hideKeyboard() {
+        getSystemService(InputMethodManager.class)
+                .hideSoftInputFromWindow(mQueryView.getWindowToken(), 0);
+    }
+
+    /** A title with its name prepared for the search. */
+    private static final class SearchableTitle {
+        final VodLibrary.Title title;
+        final String name;
+
+        SearchableTitle(VodLibrary.Title title, String name) {
+            this.title = title;
+            this.name = name;
+        }
     }
 
     private void showProgress() {
@@ -672,10 +1089,15 @@ public class VodActivity extends Activity {
                             onSideItemFocused(position);
                         }
                     });
-            // OK goes to the titles.
+            // OK on "Search" opens the search; on a category or season, it goes to the titles.
             view.setOnClickListener(
                     v -> {
-                        if (mTitleAdapter.getItemCount() > 0) {
+                        int position = holder.getAdapterPosition();
+                        if (mSeries == null
+                                && position != RecyclerView.NO_POSITION
+                                && position < SEARCH_ITEMS) {
+                            openSearch();
+                        } else if (mTitleAdapter.getItemCount() > 0) {
                             mGridView.requestFocus();
                         }
                     });
@@ -720,10 +1142,20 @@ public class VodActivity extends Activity {
         }
     }
 
-    /** The titles of the grid. */
+    /** What OK on a card does. */
+    private interface OnTitleClickListener {
+        void onTitleClick(int position);
+    }
+
+    /** The titles of the grid, or the results of the search. */
     private class TitleAdapter extends RecyclerView.Adapter<CardHolder> {
+        private final OnTitleClickListener mClickListener;
         private List<VodLibrary.Title> mTitles = new ArrayList<>();
         private boolean mEpisodes;
+
+        TitleAdapter(OnTitleClickListener clickListener) {
+            mClickListener = clickListener;
+        }
 
         void setTitles(List<VodLibrary.Title> titles, boolean episodes) {
             mTitles = titles;
@@ -764,7 +1196,7 @@ public class VodActivity extends Activity {
                     v -> {
                         int position = holder.getAdapterPosition();
                         if (position != RecyclerView.NO_POSITION) {
-                            onTitleClicked(position);
+                            mClickListener.onTitleClick(position);
                         }
                     });
             return holder;

@@ -33,7 +33,6 @@ import com.android.tv.util.TvSettings;
 import com.livetv.tv.framerate.FrameRateSettings;
 import com.livetv.tv.iptv.IptvBackupActivity;
 import com.livetv.tv.iptv.IptvChannels;
-import com.livetv.tv.multiview.MultiviewActivity;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -58,8 +57,8 @@ public class SettingsFragment extends SideFragment {
         TvSingletons singletons = TvSingletons.getSingletons(getContext());
         boolean hasNewInput =
                 singletons.getSetupUtils().hasNewInput(activity.getTvInputManagerHelper());
-        // LiveTV order: sources, customize channel list, match framerate, start in multiview,
-        // multiview channels, interactive apps, export the IPTV setup,
+        // LiveTV order: sources, customize channel list, match framerate, multiview (start in it,
+        // how many channels), interactive apps, export the IPTV setup,
         // licenses, feedback, version. Parental controls only show up for a system install.
         // Same list as the channel sources screen.
         int sourceCount = activity.getTvInputManagerHelper().getTvInputInfos(true, true).size();
@@ -120,33 +119,14 @@ public class SettingsFragment extends SideFragment {
                         }
                     });
         }
-        // LiveTV: open the app in the multiview.
-        items.add(
-                new SwitchItem(
-                        getString(R.string.livetv_multiview_open_at_start),
-                        getString(R.string.livetv_multiview_open_at_start),
-                        getString(R.string.livetv_multiview_open_at_start_description)) {
-                    @Override
-                    protected void onUpdate() {
-                        super.onUpdate();
-                        setChecked(MultiviewActivity.isOpenAtStart(getContext()));
-                    }
-
-                    @Override
-                    protected void onSelected() {
-                        super.onSelected();
-                        MultiviewActivity.setOpenAtStart(getContext(), isChecked());
-                    }
-                });
-        // LiveTV: the most channels the multiview shows.
+        // LiveTV: the settings of the multiview (start in it, how many channels).
         items.add(
                 new SubMenuItem(
-                        getString(R.string.livetv_multiview_max_channels),
-                        MultiviewChannelsFragment.getValueLabel(getContext()),
+                        getString(R.string.livetv_multiview),
                         getMainActivity().getOverlayManager().getSideFragmentManager()) {
                     @Override
                     protected SideFragment getFragment() {
-                        return new MultiviewChannelsFragment();
+                        return new MultiviewSettingsFragment();
                     }
                 });
         if (PermissionUtils.hasModifyParentalControls(getMainActivity())) {

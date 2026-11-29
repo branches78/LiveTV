@@ -17,21 +17,12 @@
 package com.android.tv.search;
 
 import android.Manifest;
-import android.animation.ValueAnimator;
 import android.app.Fragment;
-import android.content.Context;
-import android.content.Intent;
-import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.media.tv.TvContract;
 import android.media.tv.TvInputInfo;
 import android.os.Bundle;
-import android.os.SystemClock;
-import android.speech.RecognitionListener;
-import android.speech.RecognizerIntent;
-import android.speech.SpeechRecognizer;
 import android.support.annotation.Nullable;
 import android.text.Editable;
 import android.text.SpannableString;
@@ -42,7 +33,6 @@ import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.animation.LinearInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
@@ -56,6 +46,7 @@ import com.android.tv.data.api.Channel;
 import com.android.tv.util.Utils;
 import com.android.tv.util.images.ImageLoader.ImageLoaderCallback;
 import com.livetv.tv.iptv.IptvChannels;
+import com.livetv.tv.search.VoiceSearch;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -65,9 +56,9 @@ import java.util.Map;
 
 /**
  * LiveTV: searches the shown channels by name or number. It starts listening when it opens: "canal
- * 2" (or "2") tunes to channel 2, and a name shows the matching channels, or tunes when only one
- * matches. The text field next to the microphone searches by typing instead; the results change
- * with every letter. OK on a result tunes to it and closes the search.
+ * 2" (or "2") tunes to channel 2, and a name shows the matching channels, with the focus left on
+ * the microphone to search again. The text field next to the microphone searches by typing
+ * instead; the results change with every letter. OK on a result tunes to it and closes the search.
  *
  * <p>The speech recognizer runs inside this screen: opening the system's voice screen would pause
  * the TV, which closes the search.
@@ -79,22 +70,6 @@ public class ProgramGuideSearchFragment extends Fragment {
     private static final int SEARCH_DELAY_MS = 150;
     /** Asked by {@link #startVoiceSearch}; the answer reopens the search. */
     public static final int PERMISSIONS_REQUEST_RECORD_AUDIO = 2;
-    private static final String SHARED_PREF_SEARCH = "livetv_search";
-    /** The microphone stays open at least this long. */
-    private static final long VOICE_MINIMUM_LENGTH_MS = 5000;
-    /** Silence that ends the sentence. */
-    private static final long VOICE_SILENCE_MS = 3500;
-    /**
-     * Recognizers may ignore the two values above and give up early: until this long has passed
-     * without hearing a word, listening starts again.
-     */
-    private static final long VOICE_WAIT_FOR_SPEECH_MS = 12000;
-    /** Voice levels reported by the recognizer, in dB, for the smallest and largest circle. */
-    private static final float VOICE_QUIET_DB = 0f;
-    private static final float VOICE_LOUD_DB = 10f;
-    private static final long VOICE_PULSE_PERIOD_MS = 1400;
-    /** Set when the user refused the microphone: the search starts with the keyboard then. */
-    private static final String PREF_KEY_VOICE_DENIED = "voice_denied";
     /** Words said before a channel number or name, such as "pon el canal". */
     private static final String[] VOICE_PREFIX_WORDS = {
         "pon", "poner", "ir", "ve", "al", "a", "el", "la", "canal", "channel", "numero", "number"
@@ -103,23 +78,7 @@ public class ProgramGuideSearchFragment extends Fragment {
     private MainActivity mMainActivity;
     private EditText mQueryView;
     private ImageView mVoiceView;
-    private View mVoicePulseView;
-    @Nullable private ValueAnimator mVoicePulseAnimator;
-    /** How loud the voice is now, from 0 to 1, and the value shown, which follows it smoothly. */
-    private float mVoiceTargetLevel;
-    private float mVoiceLevel;
-    @Nullable private SpeechRecognizer mSpeechRecognizer;
-    private boolean mListening;
-    /** What the recognizer understood so far, used if it ends without a final result. */
-    @Nullable private String mLastPartialResult;
-    private long mVoiceWaitEndMs;
-    private final Runnable mListenAgainRunnable =
-            () -> {
-                if (mSpeechRecognizer != null) {
-                    mSpeechRecognizer.cancel();
-                    listen();
-                }
-            };
+    private VoiceSearch mVoiceSearch;
     private TextView mStatusView;
     private VerticalGridView mResultsView;
     private final ResultsAdapter mAdapter = new ResultsAdapter();
@@ -146,18 +105,24 @@ public class ProgramGuideSearchFragment extends Fragment {
         View view = inflater.inflate(R.layout.livetv_channel_search, container, false);
         mQueryView = view.findViewById(R.id.livetv_search_query);
         mVoiceView = view.findViewById(R.id.livetv_search_voice);
-        mVoicePulseView = view.findViewById(R.id.livetv_search_voice_pulse);
+        mVoiceSearch =
+                new VoiceSearch(
+                        mMainActivity,
+                        mVoiceView,
+                        view.findViewById(R.id.livetv_search_voice_pulse),
+                        mQueryView,
+                        mVoiceListener);
         // Going to the text field to type stops listening, so a late voice result cannot replace
         // what is typed.
         mQueryView.setOnFocusChangeListener(
                 (v, hasFocus) -> {
-                    if (hasFocus && mListening) {
+                    if (hasFocus && mVoiceSearch.isListening()) {
                         stopVoiceSearch();
                     }
                 });
         mVoiceView.setOnClickListener(
                 v -> {
-                    if (mListening) {
+                    if (mVoiceSearch.isListening()) {
                         stopVoiceSearch();
                     } else {
                         startVoiceSearch();
@@ -235,8 +200,7 @@ public class ProgramGuideSearchFragment extends Fragment {
         mQueryView.removeCallbacks(mSearchRunnable);
         search("");
         // Voice first; the keyboard when the microphone cannot be used.
-        boolean voiceRefused =
-                !hasRecordAudioPermission() && getPrefs().getBoolean(PREF_KEY_VOICE_DENIED, false);
+        boolean voiceRefused = VoiceSearch.isRefused(mMainActivity);
         if (isVoiceAvailable() && !voiceRefused) {
             mVoiceView.setVisibility(View.VISIBLE);
             mVoiceView.requestFocus();
@@ -252,7 +216,7 @@ public class ProgramGuideSearchFragment extends Fragment {
     public void onPause() {
         mQueryView.removeCallbacks(mSearchRunnable);
         hideKeyboard();
-        releaseSpeechRecognizer();
+        mVoiceSearch.release();
         super.onPause();
     }
 
@@ -261,225 +225,58 @@ public class ProgramGuideSearchFragment extends Fragment {
      * dialog closed the search, so the search opens again: listening, or with the keyboard.
      */
     public static void onRecordAudioPermissionResult(MainActivity activity, boolean granted) {
-        activity.getSharedPreferences(SHARED_PREF_SEARCH, Context.MODE_PRIVATE)
-                .edit()
-                .putBoolean(PREF_KEY_VOICE_DENIED, !granted)
-                .apply();
+        VoiceSearch.setRefused(activity, !granted);
         activity.getWindow().getDecorView().post(activity::showProgramGuideSearchFragment);
     }
 
     private boolean isVoiceAvailable() {
-        return SpeechRecognizer.isRecognitionAvailable(mMainActivity);
-    }
-
-    private boolean hasRecordAudioPermission() {
-        return mMainActivity.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                == PackageManager.PERMISSION_GRANTED;
-    }
-
-    private SharedPreferences getPrefs() {
-        return mMainActivity.getSharedPreferences(SHARED_PREF_SEARCH, Context.MODE_PRIVATE);
+        return VoiceSearch.isAvailable(mMainActivity);
     }
 
     private void startVoiceSearch() {
-        if (!hasRecordAudioPermission()) {
+        if (!VoiceSearch.hasPermission(mMainActivity)) {
             mMainActivity.requestPermissions(
                     new String[] {Manifest.permission.RECORD_AUDIO},
                     PERMISSIONS_REQUEST_RECORD_AUDIO);
             return;
         }
         hideKeyboard();
-        if (mSpeechRecognizer == null) {
-            mSpeechRecognizer = SpeechRecognizer.createSpeechRecognizer(mMainActivity);
-            mSpeechRecognizer.setRecognitionListener(mRecognitionListener);
-        }
-        mVoiceWaitEndMs = SystemClock.elapsedRealtime() + VOICE_WAIT_FOR_SPEECH_MS;
-        mLastPartialResult = null;
-        setListening(true);
+        mVoiceSearch.start();
         mStatusView.setText(R.string.livetv_search_listening);
-        listen();
-    }
-
-    private void listen() {
-        Intent intent =
-                new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                        .putExtra(
-                                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                        // By default it stops at the first short pause, before "canal ... dos"
-                        // is said: wait longer for the end of the sentence.
-                        .putExtra(
-                                RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
-                                VOICE_MINIMUM_LENGTH_MS)
-                        .putExtra(
-                                RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                                VOICE_SILENCE_MS)
-                        .putExtra(
-                                RecognizerIntent
-                                        .EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                                VOICE_SILENCE_MS);
-        mSpeechRecognizer.startListening(intent);
-    }
-
-    /** Listens again if no word has been heard yet and there is still time to wait for one. */
-    private boolean listenAgainIfNothingHeard() {
-        if (mSpeechRecognizer == null
-                || mLastPartialResult != null
-                || SystemClock.elapsedRealtime() >= mVoiceWaitEndMs) {
-            return false;
-        }
-        // Not from inside the callback of the recognizer, which has not finished yet.
-        mVoiceView.post(mListenAgainRunnable);
-        return true;
     }
 
     private void stopVoiceSearch() {
-        mVoiceView.removeCallbacks(mListenAgainRunnable);
-        if (mSpeechRecognizer != null) {
-            mSpeechRecognizer.cancel();
-        }
-        setListening(false);
+        mVoiceSearch.stop();
         // The status of what the text field shows.
         search(mQueryView.getText().toString());
     }
 
-    private void releaseSpeechRecognizer() {
-        mVoiceView.removeCallbacks(mListenAgainRunnable);
-        if (mSpeechRecognizer != null) {
-            mSpeechRecognizer.destroy();
-            mSpeechRecognizer = null;
-        }
-        setListening(false);
-    }
-
-    private void setListening(boolean listening) {
-        mListening = listening;
-        mVoiceView.setActivated(listening);
-        if (listening) {
-            startVoicePulse();
-        } else {
-            stopVoicePulse();
-        }
-    }
-
-    /**
-     * The circle behind the microphone breathes while listening and grows with the voice. The
-     * breathing shows it is listening also with recognizers that do not report the voice level.
-     */
-    private void startVoicePulse() {
-        if (mVoicePulseAnimator != null) {
-            return;
-        }
-        mVoiceTargetLevel = 0;
-        mVoiceLevel = 0;
-        mVoicePulseView.setVisibility(View.VISIBLE);
-        ValueAnimator animator = ValueAnimator.ofFloat(0, 1);
-        animator.setDuration(VOICE_PULSE_PERIOD_MS);
-        animator.setRepeatCount(ValueAnimator.INFINITE);
-        animator.setInterpolator(new LinearInterpolator());
-        animator.addUpdateListener(
-                animation -> {
-                    float breath =
-                            (1 - (float) Math.cos(2 * Math.PI * animation.getAnimatedFraction()))
-                                    / 2;
-                    mVoiceTargetLevel *= 0.96f;
-                    mVoiceLevel += (mVoiceTargetLevel - mVoiceLevel) * 0.3f;
-                    float scale = 1.1f + 0.1f * breath + 0.6f * mVoiceLevel;
-                    mVoicePulseView.setScaleX(scale);
-                    mVoicePulseView.setScaleY(scale);
-                });
-        animator.start();
-        mVoicePulseAnimator = animator;
-    }
-
-    private void stopVoicePulse() {
-        if (mVoicePulseAnimator != null) {
-            mVoicePulseAnimator.cancel();
-            mVoicePulseAnimator = null;
-        }
-        mVoicePulseView.setVisibility(View.GONE);
-    }
-
-    private final RecognitionListener mRecognitionListener =
-            new RecognitionListener() {
+    private final VoiceSearch.Listener mVoiceListener =
+            new VoiceSearch.Listener() {
                 @Override
-                public void onReadyForSpeech(Bundle params) {}
-
-                @Override
-                public void onBeginningOfSpeech() {}
-
-                @Override
-                public void onRmsChanged(float rmsdB) {
-                    float level = (rmsdB - VOICE_QUIET_DB) / (VOICE_LOUD_DB - VOICE_QUIET_DB);
-                    mVoiceTargetLevel =
-                            Math.max(mVoiceTargetLevel, Math.max(0f, Math.min(1f, level)));
+                public void onVoiceResult(String text) {
+                    ProgramGuideSearchFragment.this.onVoiceResult(text);
                 }
 
                 @Override
-                public void onBufferReceived(byte[] buffer) {}
-
-                @Override
-                public void onEndOfSpeech() {}
-
-                @Override
-                public void onError(int error) {
-                    boolean nothingUnderstood =
-                            error == SpeechRecognizer.ERROR_NO_MATCH
-                                    || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT;
-                    if (nothingUnderstood && listenAgainIfNothingHeard()) {
-                        return;
-                    }
-                    setListening(false);
-                    // It sometimes ends with "no match" after understanding part of the words.
-                    if (nothingUnderstood && mLastPartialResult != null) {
-                        onVoiceResult(mLastPartialResult);
-                        return;
-                    }
+                public void onVoiceError(boolean notUnderstood) {
                     mStatusView.setText(
-                            nothingUnderstood
+                            notUnderstood
                                     ? R.string.livetv_search_voice_not_understood
                                     : R.string.livetv_search_voice_unavailable);
                 }
 
                 @Override
-                public void onResults(Bundle results) {
-                    List<String> texts =
-                            results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                    if (texts == null || texts.isEmpty() || texts.get(0).trim().isEmpty()) {
-                        if (listenAgainIfNothingHeard()) {
-                            return;
-                        }
-                        setListening(false);
-                        mStatusView.setText(R.string.livetv_search_voice_not_understood);
-                        return;
-                    }
-                    setListening(false);
-                    onVoiceResult(texts.get(0));
+                public void onListeningChanged(boolean listening) {
+                    // The channel would be silenced and brought back each time the recognizer
+                    // takes and returns the audio focus; it also hears the channel as speech.
+                    mMainActivity.setMutedForVoiceSearch(listening);
                 }
-
-                @Override
-                public void onPartialResults(Bundle partialResults) {
-                    List<String> texts =
-                            partialResults.getStringArrayList(
-                                    SpeechRecognizer.RESULTS_RECOGNITION);
-                    if (texts != null && !texts.isEmpty() && !texts.get(0).trim().isEmpty()) {
-                        mLastPartialResult = texts.get(0);
-                        // New words were heard, also if the recognizer reports no voice level.
-                        mVoiceTargetLevel = 1f;
-                        // The text field shows the words as they are said; its results follow.
-                        mQueryView.setText(texts.get(0));
-                        mQueryView.setSelection(mQueryView.length());
-                    }
-                }
-
-                @Override
-                public void onEvent(int eventType, Bundle params) {}
             };
 
     /**
-     * "canal 2", "canal dos" or "2" tunes to that channel. A name shows the matching channels, or
-     * tunes when only one matches.
+     * "canal 2", "canal dos" or "2" tunes to that channel. A name shows the matching channels, also
+     * when only one matches; the focus stays on the microphone.
      */
     private void onVoiceResult(String text) {
         String query = stripVoicePrefix(text);
@@ -496,21 +293,18 @@ public class ProgramGuideSearchFragment extends Fragment {
             mStatusView.setText(getString(R.string.livetv_search_channel_not_found, displayNumber));
             return;
         }
-        List<Result> results = showQuery(query);
-        if (results.size() == 1) {
-            onResultClicked(results.get(0).channel);
-        } else if (!results.isEmpty()) {
-            mResultsView.setSelectedPosition(0);
-            mResultsView.requestFocus();
-        }
+        showQuery(query);
+        // The focus stays on the microphone: OK searches again, DOWN goes to the results.
+        mResultsView.setSelectedPosition(0);
+        mVoiceView.requestFocus();
     }
 
     /** Shows {@code query} in the text field and its results right away. */
-    private List<Result> showQuery(String query) {
+    private void showQuery(String query) {
         mQueryView.setText(query);
         mQueryView.setSelection(query.length());
         mQueryView.removeCallbacks(mSearchRunnable);
-        return search(query);
+        search(query);
     }
 
     /** Removes words like "pon el canal" said before the channel. */
@@ -619,7 +413,7 @@ public class ProgramGuideSearchFragment extends Fragment {
         return mMainActivity.getSystemService(InputMethodManager.class);
     }
 
-    private List<Result> search(String query) {
+    private void search(String query) {
         String normalizedQuery = normalize(query).trim();
         List<Result> results = new ArrayList<>();
         if (!normalizedQuery.isEmpty()) {
@@ -647,7 +441,7 @@ public class ProgramGuideSearchFragment extends Fragment {
             }
         }
         mAdapter.setResults(results);
-        if (mListening) {
+        if (mVoiceSearch.isListening()) {
             mStatusView.setText(R.string.livetv_search_listening);
         } else if (normalizedQuery.isEmpty()) {
             mStatusView.setText(R.string.livetv_search_empty_query);
@@ -661,7 +455,6 @@ public class ProgramGuideSearchFragment extends Fragment {
                                     results.size(),
                                     results.size()));
         }
-        return results;
     }
 
     private void onResultClicked(Channel channel) {

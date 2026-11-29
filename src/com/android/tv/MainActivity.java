@@ -2087,6 +2087,11 @@ public class MainActivity extends Activity
         deselectCaptionTrack(selectedTrackId);
     }
 
+    /** LiveTV: keeps the channel silent while the microphone of the channel search listens. */
+    public void setMutedForVoiceSearch(boolean muted) {
+        mAudioManagerHelper.setMutedForVoice(muted);
+    }
+
     public void showProgramGuideSearchFragment() {
         getFragmentManager()
                 .beginTransaction()

@@ -37,6 +37,11 @@ public class AudioManagerHelper implements AudioManager.OnAudioFocusChangeListen
     @Nullable private final AudioFocusRequest mFocusRequest;
 
     private int mAudioFocusStatus = AudioManager.AUDIOFOCUS_NONE;
+    /**
+     * LiveTV: the microphone of the channel search is listening. The channel stays silent, neither
+     * paused nor brought back each time the speech recognizer takes and returns the audio focus.
+     */
+    private boolean mMutedForVoice;
 
     public AudioManagerHelper(Activity activity, TunableTvViewPlayingApi tvView) {
         mActivity = activity;
@@ -72,13 +77,17 @@ public class AudioManagerHelper implements AudioManager.OnAudioFocusChangeListen
      */
     public void setVolumeByAudioFocusStatus() {
         if (mTvView.isPlaying()) {
+            if (mMutedForVoice) {
+                mTvView.setStreamVolume(AUDIO_MIN_VOLUME);
+                return;
+            }
             switch (mAudioFocusStatus) {
                 case AudioManager.AUDIOFOCUS_GAIN:
                     if (mTvView.isTimeShiftAvailable()) {
                         mTvView.timeShiftPlay();
-                    } else {
-                        mTvView.setStreamVolume(AUDIO_MAX_VOLUME);
                     }
+                    // LiveTV: also with time shift, for the volume taken by setMutedForVoice().
+                    mTvView.setStreamVolume(AUDIO_MAX_VOLUME);
                     break;
                 case AudioManager.AUDIOFOCUS_NONE:
                 case AudioManager.AUDIOFOCUS_LOSS:
@@ -124,6 +133,18 @@ public class AudioManagerHelper implements AudioManager.OnAudioFocusChangeListen
                 (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
                         ? AudioManager.AUDIOFOCUS_GAIN
                         : AudioManager.AUDIOFOCUS_LOSS;
+        setVolumeByAudioFocusStatus();
+    }
+
+    /**
+     * LiveTV: silences the channel while the microphone listens, then gives it back the volume of
+     * the current audio focus.
+     */
+    public void setMutedForVoice(boolean muted) {
+        if (mMutedForVoice == muted) {
+            return;
+        }
+        mMutedForVoice = muted;
         setVolumeByAudioFocusStatus();
     }
 

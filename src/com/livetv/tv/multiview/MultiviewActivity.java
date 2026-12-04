@@ -144,6 +144,8 @@ public final class MultiviewActivity extends Activity {
         int lastRenderedFrames = -1;
         /** The checks in a row that saw no new frame. */
         int frozenChecks;
+        /** The player showed a frame: from then on, no new frame for a while is a freeze. */
+        boolean shownFrame;
 
         Tile(int index, View view) {
             this.index = index;
@@ -291,6 +293,7 @@ public final class MultiviewActivity extends Activity {
             player.setPlayWhenReady(true);
             lastRenderedFrames = -1;
             frozenChecks = 0;
+            shownFrame = false;
             mHandler.postDelayed(frozen, FREEZE_CHECK_MS);
         }
 
@@ -300,17 +303,28 @@ public final class MultiviewActivity extends Activity {
                 return;
             }
             DecoderCounters counters = player.getVideoDecoderCounters();
-            // Only a ready player with video: a radio channel has no frame to show.
-            if (player.getPlaybackState() == Player.STATE_READY
+            int state = player.getPlaybackState();
+            // Only a player with video: a radio channel has no frame to show. Buffering counts
+            // too: a stream that goes from ready to buffering and back, again and again, can stay
+            // frozen without ever buffering long enough for onStalled().
+            if ((state == Player.STATE_READY || state == Player.STATE_BUFFERING)
                     && player.getVideoFormat() != null
                     && counters != null) {
                 counters.ensureUpdated();
                 int rendered = counters.renderedOutputBufferCount;
-                if (rendered != lastRenderedFrames) {
+                if (rendered > 0) {
+                    shownFrame = true;
+                }
+                if (!shownFrame) {
+                    // Still loading the first frame: LOAD_TIMEOUT_MS watches that.
+                    frozenChecks = 0;
+                } else if (rendered != lastRenderedFrames) {
                     lastRenderedFrames = rendered;
                     frozenChecks = 0;
                 } else if (++frozenChecks >= FREEZE_CHECKS) {
                     // A slow TV may show no frame for a moment: only a long freeze reconnects.
+                    // No stream URL in the log: it can hold the password of the list.
+                    Log.i(TAG, "Tile " + index + " frozen (state " + state + "), reconnecting");
                     startPlayer();
                     return;
                 }
@@ -355,7 +369,8 @@ public final class MultiviewActivity extends Activity {
                 player.prepare();
                 return;
             }
-            // Not logged: the message can hold the stream URL, with the password of the list.
+            // Only the error code: the message can hold the stream URL, with the password.
+            Log.i(TAG, "Tile " + index + " error " + e.getErrorCodeName() + ", retrying");
             mHandler.removeCallbacks(stalled);
             buffering.setVisibility(View.GONE);
             showError(getString(
@@ -381,6 +396,7 @@ public final class MultiviewActivity extends Activity {
 
         /** Loading or stalled too long: tells so and connects again. */
         private void onStalled() {
+            Log.i(TAG, "Tile " + index + " stalled, reconnecting");
             releasePlayer();
             showError(getString(R.string.livetv_multiview_stalled));
             mHandler.postDelayed(retry, RETRY_DELAY_MS);
@@ -437,6 +453,11 @@ public final class MultiviewActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (!isSupported()) {
+            // Not reachable from the app there; only a stale shortcut or intent gets here.
+            finish();
+            return;
+        }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setContentView(R.layout.livetv_multiview);
         mChannelDataManager = TvSingletons.getSingletons(this).getChannelDataManager();
@@ -879,10 +900,20 @@ public final class MultiviewActivity extends Activity {
                 .putExtra(EXTRA_LEAVE_ON_BACK, leaveOnBack);
     }
 
+    /**
+     * Whether this TV can show the multiview. The Google TV Streamer ("kirkwood") hangs and
+     * restarts after a minute or two of playing two channels at once, a fault of the TV itself:
+     * the multiview is hidden there until Google fixes it.
+     */
+    public static boolean isSupported() {
+        return !"kirkwood".equals(Build.DEVICE);
+    }
+
     /** Whether the app opens in the multiview, a switch of the settings. */
     public static boolean isOpenAtStart(Context context) {
-        return context.getSharedPreferences(PREFS, MODE_PRIVATE)
-                .getBoolean(KEY_OPEN_AT_START, false);
+        return isSupported()
+                && context.getSharedPreferences(PREFS, MODE_PRIVATE)
+                        .getBoolean(KEY_OPEN_AT_START, false);
     }
 
     public static void setOpenAtStart(Context context, boolean openAtStart) {

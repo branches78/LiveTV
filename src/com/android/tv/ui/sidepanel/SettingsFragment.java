@@ -33,6 +33,7 @@ import com.android.tv.util.TvSettings;
 import com.livetv.tv.framerate.FrameRateSettings;
 import com.livetv.tv.iptv.IptvBackupActivity;
 import com.livetv.tv.iptv.IptvChannels;
+import com.livetv.tv.multiview.MultiviewActivity;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -119,16 +120,19 @@ public class SettingsFragment extends SideFragment {
                         }
                     });
         }
-        // LiveTV: the settings of the multiview (start in it, how many channels).
-        items.add(
-                new SubMenuItem(
-                        getString(R.string.livetv_multiview),
-                        getMainActivity().getOverlayManager().getSideFragmentManager()) {
-                    @Override
-                    protected SideFragment getFragment() {
-                        return new MultiviewSettingsFragment();
-                    }
-                });
+        // LiveTV: the settings of the multiview (start in it, how many channels), on a TV that
+        // can show it.
+        if (MultiviewActivity.isSupported()) {
+            items.add(
+                    new SubMenuItem(
+                            getString(R.string.livetv_multiview),
+                            getMainActivity().getOverlayManager().getSideFragmentManager()) {
+                        @Override
+                        protected SideFragment getFragment() {
+                            return new MultiviewSettingsFragment();
+                        }
+                    });
+        }
         if (PermissionUtils.hasModifyParentalControls(getMainActivity())) {
             items.add(
                     new ActionItem(

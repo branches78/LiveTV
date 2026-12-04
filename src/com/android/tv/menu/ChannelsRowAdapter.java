@@ -166,8 +166,13 @@ public class ChannelsRowAdapter extends ItemListRowView.ItemListAdapter<Channels
         getMainActivity().startActivitySafe(MultiviewActivity.newIntent(mContext, false));
     }
 
-    /** LiveTV: the multiview plays only the channels of the IPTV lists. */
+    /**
+     * LiveTV: the multiview plays only the channels of the IPTV lists, on a TV that can show it.
+     */
     private boolean needToShowMultiviewItem() {
+        if (!MultiviewActivity.isSupported()) {
+            return false;
+        }
         String inputId = IptvChannels.getInputId(mContext);
         for (Channel channel :
                 TvSingletons.getSingletons(mContext)
